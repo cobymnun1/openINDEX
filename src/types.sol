@@ -9,6 +9,20 @@ struct Constituent {
     uint256 targetWeight;
 }
 
+struct AuctionParams {
+    sellToken: sellToken,
+    buyToken: buyToken,
+    sellAmount: sellAmount,
+    maxAmount: maxAmount,
+    receiver: address(this),
+    startBlock: block.number,
+    validFor: validFor,
+    slippageBps: slippageBps
+    
+    // overPricePercentBPS
+    uint256 oppBps;
+}
+
 struct FundConfig {
     bool registered;
     Constituent[] constituents;
@@ -21,6 +35,7 @@ struct FundConfig {
     string indexSymbol;
     uint24 fee;
     int24 tickSpacing;
+    AuctionParams _auctionParams;
 }
 
 struct OpenIndex {

@@ -47,6 +47,7 @@ contract openIndexHook is BaseHook {
     ///        afterSwapReturnDelta             -> needs afterSwap
     ///        afterAddLiquidityReturnDelta     -> needs afterAddLiquidity
     ///        afterRemoveLiquidityReturnDelta  -> needs afterRemoveLiquidity
+
     function getHookPermissions() public pure override returns (Hooks.Permissions memory) {
         return Hooks.Permissions({
             beforeInitialize: false,
@@ -68,7 +69,7 @@ contract openIndexHook is BaseHook {
 
     
     /*//////////////////////////////////////////////////////////////
-                          INITIALIZE CALLBACKS
+                          INITIALizeparamCALLBACKS
     //////////////////////////////////////////////////////////////*/
 
     function _beforeInitialize(address sender, PoolKey calldata key, uint160 sqrtPriceX96)
@@ -165,8 +166,19 @@ contract openIndexHook is BaseHook {
     {
         ReserveBand band = quoteBand(poolId);
         
-        if (_reserveBalance(poolId) > band.bandMax ? 
+        bool moveReserves = reserveBalance >= band.bandMax || reserveBalance <= band.bandMin;        
         
+        if ( moveReserves = true ) {
+            if (_reserveBalance(poolId) > band.bandMax) {
+                _burp(poolId)
+            }
+            else if (_reserveBalance(poolId) < band.bandMin) {
+                _replenish(poolId)
+            }
+        }
+
+
+
         afterSwapCount[key.toId()]++;
         return (BaseHook.afterSwap.selector, 0);
     }
@@ -232,7 +244,6 @@ contract openIndexHook is BaseHook {
 
         
     }
-
 
     function _buyQuoter(PoolId poolId, uint256 amountIn) internal returns (uint256 _tokensOut) {
         uint256 valueIn = amountIn * getreservePrice(poolId);
@@ -305,4 +316,32 @@ contract openIndexHook is BaseHook {
         fundConfigs[poolId] = config;
     }
 
-}
+    function _burp(FundConfig calldata config, uint256 calldata amount) 
+
+        AuctionParams Aparams = config._auctionParams
+
+        fundConfigs[poolId] = config;
+        Aparams.startBlock = block.number;
+        Aparams.maxAmount = amount * Aparams.oppBPS / 10_000;
+        Aparams.sellToken = config.reserveToken
+        
+        int256[] memory swapAmounts = calculateSwapAmounts(poolId, amount);
+
+        for (uint256 i: i = config.constituents.length; ++i){
+            address _buyToken = config.constituents[i].address;
+            Aparams.buyToken = _buyToken; 
+            require(swapAmounts[i] > 0, "noSaleRequired" );
+            uint256 _maxAmount = ((1 + aparams.oppBps) * swapAmounts[i]) / 10_000;
+            Aparams.maxAmount = _maxAmount;
+
+            address escrow = auctioneer.predictEscrow(Aparams);
+            IERC20(_buyToken).approve(escrow, _maxAmount);
+            auctioneer.placeOrder(Aparams);
+        }
+         
+        
+    }
+
+    function _burp(FundConfig calldata config) {
+
+    }
