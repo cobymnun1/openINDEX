@@ -12,8 +12,8 @@ library OpenIndexLib {
 
     function checkConstituents(Constituent memory c) internal pure {
         require(
-            bytes(c.name).length != 0 && c.token != address(0) && c.oracle != address(0) && c.targetWeight > 0
-                && c.targetWeight < 10_000,
+            bytes(c.name).length != 0 && c.token != address(0) && c.oracle != address(0) && c.targetWeightBps > 0
+                && c.targetWeightBps < 10_000,
             "InvalidIndexAsset"
         );
     }
@@ -39,7 +39,7 @@ library OpenIndexLib {
 
         for (uint256 i = 0; i < Config.constituents.length; ++i) {
             checkConstituents(Config.constituents[i]);
-            totalWeight += Config.constituents[i].targetWeight;
+            totalWeight += Config.constituents[i].targetWeightBps;
         }
 
         require(totalWeight == 10_000 - Config.reserveRatioBps, "InvalidWeights");

@@ -6,36 +6,46 @@ struct Constituent {
     string symbol;
     address token;
     address oracle;
-    uint256 targetWeight;
+    uint16 targetWeightBps;
 }
 
 struct AuctionParams {
-    sellToken: sellToken,
-    buyToken: buyToken,
-    sellAmount: sellAmount,
-    maxAmount: maxAmount,
-    receiver: address(this),
-    startBlock: block.number,
-    validFor: validFor,
-    slippageBps: slippageBps
-    
-    // overPricePercentBPS
-    uint256 oppBps;
+    sellToken: sellToken;
+    buyToken: buyToken;
+    sellAmount: sellAmount;
+    maxAmount: maxAmount;
+    receiver: address(this);
+    startBlock: block.number;
+    validFor: validFor;
+    slippageBps: slippageBps;
 }
 
 struct FundConfig {
-    bool registered;
     Constituent[] constituents;
-    uint256 maxDeviationBps;
-    uint256 reserveRatioBps;
+    uint16 maxDeviationBps;
+    uint16 reserveRatioBps;
+    uint16 oppBPS;
+    uint24 fee;
+    int24 tickSpacing;
     address reserveToken;
-    address reserveOracle;
+    bool registered;
+    uint16 minimumLiquidity;
+    address indexOracle;
     address routeProvider;
     string indexName;
     string indexSymbol;
-    uint24 fee;
-    int24 tickSpacing;
+    
+
     AuctionParams _auctionParams;
+}
+
+struct indexBook {
+    address[] tokens;
+    uint256[] balances;
+    uint256[] prices;
+    address reserve;
+    uint256 reserveBalance;
+    uint256 reservePrice;
 }
 
 struct OpenIndex {

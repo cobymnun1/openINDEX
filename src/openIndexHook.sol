@@ -15,6 +15,8 @@ import {FundConfig} from "./types.sol";
 import {ReserveBand} from "./types.sol";
 import {OpenIndexLib} from "./openIndexLib.sol";
 import {IIndexPricing, IIndexToken} from "./interfaces.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+
 
 contract openIndexHook is BaseHook {
     using PoolIdLibrary for PoolKey;
@@ -23,7 +25,8 @@ contract openIndexHook is BaseHook {
     error BELOWMAXDEFICIT();
     error NoSupply();
     error onlyFactory();
-    InvalidInput();
+    error InvalidInput();
+    error exactOutputUnsupported
 
     mapping(PoolId => FundConfig) public fundConfigs;
     mapping(PoolId => uint256) public nftIds;
@@ -40,13 +43,6 @@ contract openIndexHook is BaseHook {
             protocolFee = _protocolFee
             protocolFeeAddress = _protocolFeeAddress
         }
-
-    /// @dev Set to true ONLY the callbacks you implement below.
-    ///      Return-delta flags require their matching callback flag:
-    ///        beforeSwapReturnDelta            -> needs beforeSwap
-    ///        afterSwapReturnDelta             -> needs afterSwap
-    ///        afterAddLiquidityReturnDelta     -> needs afterAddLiquidity
-    ///        afterRemoveLiquidityReturnDelta  -> needs afterRemoveLiquidity
 
     function getHookPermissions() public pure override returns (Hooks.Permissions memory) {
         return Hooks.Permissions({
@@ -67,26 +63,7 @@ contract openIndexHook is BaseHook {
         });
     }
 
-    
-    /*//////////////////////////////////////////////////////////////
-                          INITIALizeparamCALLBACKS
-    //////////////////////////////////////////////////////////////*/
-
-    function _beforeInitialize(address sender, PoolKey calldata key, uint160 sqrtPriceX96)
-        internal
-        override
-        returns (bytes4)
-    {
-        
-    }
-
-    function _afterInitialize(address sender, PoolKey calldata key, uint160 sqrtPriceX96, int24 tick)
-        internal
-        override
-        returns (bytes4)
-    {
-        return BaseHook.afterInitialize.selector;
-    }
+// Add liquidity disabled since hook acts as its own AMM 
 
     function _beforeAddLiquidity(
         address sender,
@@ -97,9 +74,7 @@ contract openIndexHook is BaseHook {
         revert();
     }
 
-    /*//////////////////////////////////////////////////////////////
-                             SWAP CALLBACKS
-    ////////
+//Pre and Post swap hooks
     
     function _beforeSwap(
         address, 
@@ -110,7 +85,7 @@ contract openIndexHook is BaseHook {
             
             PoolId poolId = key.toId();
 
-            if (params.amountSpecified >= 0) revert Exif we get pricing actOutputUnsupported();
+            if (params.amountSpecified >= 0) exactOutputUnsupported();
 
             Currency reserve = Currency.wrap(fundConfigs[poolId].reserveToken);
             Currency index = Currency.wrap(fundConfigs[poolId].tokenAddress);
@@ -122,6 +97,10 @@ contract openIndexHook is BaseHook {
             if (input == reserve) {
                 
                 tokensOut = _buyQuoter(key.toId(), (amountIn - protocolfeeAmount));
+                
+                if (IIndexToken(Currency.unwrap(index)).totalSupply() == 0) {
+                    IIndexToken(Currency.unwrap(index)).mint(address(0), fundConfigs[poolId].minimumLiquidity);
+                }
 
                 poolManager.take(reserve, address(this), amountIn - protocolfeeAmount);                
                 poolManager.take(reserve, address(protocolFeeAddress), protocolfeeAmount);
@@ -156,145 +135,27 @@ contract openIndexHook is BaseHook {
 
             return (this.beforeSwap.selector, delta, 0);
         }
-    }
-        
 
     function _afterSwap(address, PoolKey calldata key, SwapParams calldata, BalanceDelta, bytes calldata)
         internal
         override
         returns (bytes4, int128)
     {
-        ReserveBand band = quoteBand(poolId);
-        
-        bool moveReserves = reserveBalance >= band.bandMax || reserveBalance <= band.bandMin;        
-        
-        if ( moveReserves = true ) {
-            if (_reserveBalance(poolId) > band.bandMax) {
-                _burp(poolId)
-            }
-            else if (_reserveBalance(poolId) < band.bandMin) {
-                _replenish(poolId)
-            }
+        PoolId poolId = key.toId();
+        (ReserveBand memory band, uint256 targetReserve) = quoteBand(poolId);
+        uint256 reserveBalance = _reserveBalance(poolId);
+
+        if (reserveBalance > band.bandMax) {
+            _burp(poolId, reserveBalance - targetReserve);
+        } else if (reserveBalance < band.bandMin) {
+            _replenish(poolId, targetReserve - reserveBalance);
         }
 
-
-
-        afterSwapCount[key.toId()]++;
         return (BaseHook.afterSwap.selector, 0);
     }
 
-
-    /*//////////////////////////////////////////////////////////////
-                         YOUR EXTERNAL FUNCTIONS
-    //////////////////////////////////////////////////////////////*/
+// OpenIndexFunctions
     
-    function _reserveBalance(PoolId poolId) internal view returns (uint256) {
-        return IERC20(fundConfigs[poolId].reserveToken).balanceOf(address(this));
-    }
-    
-    function getBook(PoolId poolId, address constituent) {
-        internal
-        view
-        returns (uint256 price, uint256 quantity)
-    
-        (address[] memory tokens,, uint256[] memory prices) =
-            IIndexPricing(fundConfigs[poolId].constituentOracle).getBookWithPrices();
-        for (uint256 i; i < tokens.length; ++i) {
-            if (tokens[i] == constituent) {
-                return (prices[i], IERC20(constituent).balanceOf(address(this)));
-            }
-        }
-    }
-
-    function getNAV(PoolId poolId) internal view returns (uint256 nav) {
-        address[] memory constituents = fundConfigs[poolId].ConstituentAddresses;
-        for (uint256 i; i < constituents.length; ++i) {
-            (uint256 price, uint256 quantity) = getBook(poolId, constituents[i]);
-            nav += quantity * price;
-        }
-    }
-
-    function calculateSwapAmounts(
-        PoolId poolId, 
-        int256 flowAmount
-        ) internal view returns (int256[] memory swapAmounts)
-    {
-        address[] memory constituents = fundConfigs[poolId].ConstituentAddresses;
-        uint256 nav = getNAV(poolId);
-
-        if (int256(nav) + flowAmount <= 0) revert NAVTOOLOW();
-
-        uint256 newNAV = uint256(int256(nav) + flowAmount);
-        swapAmounts = new int256[](constituents.length);
-
-        for (uint256 i; i < constituents.length; ++i) {
-            (uint256 price, uint256 quantity) = getBook(poolId, constituents[i]);
-
-            uint256 targetValue = newNAV * fundConfigs[poolId].targetWeightsBps[i] / 10_000;
-            uint256 targetQuantity = targetValue / price;
-            swapAmounts[i] = int256(targetQuantity) - int256(quantity); 
-        }        
-    }
-
-    function rebalance(PoolId poolId) external {
-        if (_ReserveBalance > quoteBand.targetReserve) {
-            int256 flowAmount = _ReserveBalance - quoteBand.targetReserve;
-            
-        } 
-
-        
-    }
-
-    function _buyQuoter(PoolId poolId, uint256 amountIn) internal returns (uint256 _tokensOut) {
-        uint256 valueIn = amountIn * getreservePrice(poolId);
-        _tokensOut = valueIn / indexTokenPrice(poolId);
-    } 
-
-    function _sellQuoter(PoolId poolId, uint256 amountIn) internal returns (uint256 _tokensOut) {
-        uint256 valueIn = amountIn * indexTokenPrice(poolId);
-        uint256 reserveBalance = _reserveBalance(poolId);
-        _tokensOut = valueIn / getReservePrice(poolId);
-        require( _tokensOut <= reserveBalance, "impactTooHigh");
-    }
-
-    function getReservePrice(PoolID poolId) internal view returns (uint256) {
-        IReserveOracle feed = IReserveOracle(ReserveOracle);
-        (, int256 answer,, uint256 updatedAt,) = feed.latestRoundData();
-
-        require(answer > 0, "invalid price");
-        require(block.timestamp - updatedAt <= maxAge, "stale price");
-        return uint256(answer) * 10 ** 18;
-    }
-
-
-    function indexTokenPrice(PoolID poolId) external view returns (uint256 tokenPrice) {
-    
-        address indexToken = fundConfigs[poolId].tokenAddress;
-        uint256 supply = IIndexToken(indexToken).totalSupply();
-
-        if (supply = 0) revert NoSupply();
-        
-        uint256 reserveQuantity = _reserveBalance(poolId);
-        uint256 reservePrice = getReservePrice(poolId);
-        uint256 reservePosition = reservePrice * reserveQuantity;
-        uint256 nav = getNAV(poolId);
-
-        indexTokenPrice = ((getNAV(poolId) * 1e18) + reservePosition) / supply;
-    }
-
-    function quoteBand(PoolId poolId) external view returns (ReserveBand memory band, targetReserve) {
-        uint256 targetReserve = fundConfigs[poolId].reserveRatioBps * getNAV(poolId) / 10_000;        
-        uint256 bandWidthDirectional = fundConfigs[poolId].maxDeviationBps * targetReserve / 10_000;
-
-        uint256 bandMax = targetReserve + bandWidthDirectional;
-        uint256 bandMin = targetReserve - bandWidthDirectional;
-
-        band = ReserveBand({
-            bandMin: bandMin,
-            bandMax: bandMax
-        });
-    }
-
     function loadConfig(
         FundConfig calldata config, 
         PoolKey calldata key, 
@@ -315,33 +176,131 @@ contract openIndexHook is BaseHook {
         OpenIndexLib.checkConfig(config);
         fundConfigs[poolId] = config;
     }
+    
+    function _reserveBalance(PoolId poolId) public view returns (uint256 balance) {
+        return IERC20(fundConfigs[poolId].reserveToken).balanceOf(address(this));
+    }
 
-    function _burp(FundConfig calldata config, uint256 calldata amount) 
+    function fillBook(PoolId calldata poolId) public view returns(indexBook memory book) {
+        
+        book.tokens = getBook(poolId);
+        uint256 _length = book.tokens.length;
+        book.balances = new uint256[](_length);
+        book.reserve = fundConfigs[poolId].reserveToken;
+
+        for (uint256 i = 0; i < _length; ++i) {
+            book.balances[i] = IERC20(book.tokens[i]).balanceOf(address(this));
+        }
+        
+        (book.prices, book.reservePrice) = IIndexOracle(fundConfigs[poolId].indexOracle)._priceBook(book.tokens, book.reserve);
+        book.reserveBalance = _reserveBalance(poolId);
+    }
+
+    function getBook(PoolId calldata poolId) public view returns(address[] memory tokens) {
+        uint256 bookLength = fundConfigs[poolId].constituents.length;
+        tokens = new address[](bookLength);
+        for (uint256 i = 0; i < bookLength; ++i) {
+            tokens[i] = fundConfigs[poolId].constituents[i].token;
+        }
+    }
+
+    function quoteBand(PoolId poolId) internal view returns (ReserveBand memory band, uint256 targetReserve) {
+        (uint256 AUM, uint256 reservePrice) = IIndexOracle(fundConfigs[poolId].indexOracle)._getAUM(poolId);        
+        targetReserve = Math.mulDiv(fundConfigs[poolId].reserveRatioBps, AUM, 10_000) / reservePrice;
+        uint256 bandWidthDirectional = fundConfigs[poolId].maxDeviationBps * targetReserve / 10_000;
+
+        uint256 bandMax = targetReserve + bandWidthDirectional;
+        uint256 bandMin = targetReserve - bandWidthDirectional;
+
+        band = ReserveBand({
+            bandMin: bandMin,
+            bandMax: bandMax
+        });
+    }
+
+
+    function calculateSwapAmounts(
+        PoolId poolId, 
+        int256 flowAmount
+        ) internal view returns (int256[] memory swapAmounts)
+    {
+        indexBook memory book = fillBook(poolId);
+        (uint256 AUM, ) = IIndexOracle(fundConfigs[poolId].indexOracle)._getAUM(poolId);
+
+        int256 flowValue = flowAmount * int256(book.reservePrice);
+        if (int256(AUM) + flowValue <= 0) revert AUMTOOLOW();
+
+        uint256 newAUM = uint256(int256(AUM) + flowValue);
+        swapAmounts = new int256[](book.tokens.length);
+
+        for (uint256 i; i < book.tokens.length; ++i) {
+            uint256 targetValue = newAUM * fundConfigs[poolId].constituents[i].targetWeightBps / 10_000;
+            uint256 targetBalance = targetValue / book.prices[i];
+            swapAmounts[i] = int256(targetBalance) - int256(book.balances[i]); 
+        }        
+    }
+
+    function _quoteHelper(PoolId poolId) internal view returns (uint256 supply, uint256 AUM, uint256 reservePrice) {
+        (AUM, reservePrice) = IIndexOracle(fundConfigs[poolId].indexOracle)._getAUM(poolId);
+        supply = IIndexToken(indexToken).totalSupply();
+    }
+
+// Provides number of tokens to mint for specific amount of reserve currency provided.
+// If else exists for seeding on first buy.
+
+    function _buyQuoter(PoolId poolId, uint256 amountIn) internal returns (uint256 _tokensOut) {
+        (supply, AUM, reservePrice) = _quoteHelper(poolId);
+        if (supply == 0 ) _tokensOut = Math.mulDiv(amountIn, reservePrice, 1e18);
+        else _tokensOut = Math.mulDiv(amountIn * reservePrice, supply, AUM);
+        require(_tokensOut > 0, "ZERO_SHARES");
+    } 
+
+    function _sellQuoter(PoolId poolId, uint256 amountIn) internal returns (uint256 _tokensOut) {
+        (supply, AUM, reservePrice) = _quoteHelper(poolId);
+        _tokensOut = Math.mulDiv(amountIn, AUM, supply) / reservePrice;
+        require( _tokensOut <= reserveBalance, "impactTooHigh");
+    }
+
+    function _burp(PoolId poolId, uint256 amount) {
 
         AuctionParams Aparams = config._auctionParams
 
         fundConfigs[poolId] = config;
         Aparams.startBlock = block.number;
-        Aparams.maxAmount = amount * Aparams.oppBPS / 10_000;
-        Aparams.sellToken = config.reserveToken
+        Aparams.sellToken = config.reserveToken;
         
         int256[] memory swapAmounts = calculateSwapAmounts(poolId, amount);
 
-        for (uint256 i: i = config.constituents.length; ++i){
+        for (uint256 i; i < config.constituents.length; ++i) {
             address _buyToken = config.constituents[i].address;
             Aparams.buyToken = _buyToken; 
-            require(swapAmounts[i] > 0, "noSaleRequired" );
-            uint256 _maxAmount = ((1 + aparams.oppBps) * swapAmounts[i]) / 10_000;
-            Aparams.maxAmount = _maxAmount;
-
+            if (swapAmounts[i] <= 0) continue;
+            Aparams.maxAmount = ((1 + aparams.oppBps) * swapAmounts[i]) / 10_000;
+            
             address escrow = auctioneer.predictEscrow(Aparams);
             IERC20(_buyToken).approve(escrow, _maxAmount);
             auctioneer.placeOrder(Aparams);
         }
-         
+    }
+
+    function _replenish(PoolId poolId, uint256 amount) {
         
-    }
+        AuctionParams Aparams = config._auctionParams
 
-    function _burp(FundConfig calldata config) {
+        fundConfigs[poolId] = config;
+        Aparams.startBlock = block.number;
+        Aparams.buyToken = config.reserveToken;        
+        
+        int256[] memory swapAmounts = calculateSwapAmounts(poolId, int256(-amount));
 
+        for (uint256 i; i < config.constituents.length; ++i) {
+            
+            Aparams.sellToken = config.constituents[i].address;
+            if (swapAmounts[i] >= 0) continue;
+                Aparams.maxAmount = ((1 + aparams.oppBps) * swapAmounts[i]) / 10_000;
+                address escrow = auctioneer.predictEscrow(Aparams);
+                IERC20(_buyToken).approve(escrow, _maxAmount);
+                auctioneer.placeOrder(Aparams);
+            }
     }
+}

@@ -19,8 +19,8 @@ contract OpenIndexFactory {
     mapping(uint256 => address) public indexTokens;
     IOpenIndexHook public immutable hook;
 
-
     constructor(
+        address IndexOracle,
         IPoolManager _poolManager,
         IB20Factory _b20Factory,
         IOpenIndexHook _hook,
@@ -44,6 +44,8 @@ contract OpenIndexFactory {
 
         indexTokens[indexId] = token;
     }
+
+    function checkOracle
 
     function createIndex(FundConfig calldata _config) external returns (OpenIndex memory index) {
         FundConfig memory config = _config;
