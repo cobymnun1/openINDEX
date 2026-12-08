@@ -51,8 +51,11 @@ contract OpenIndexFactory {
         FundConfig memory config = _config;
         OpenIndexLib.checkConfig(config);
 
+        
         uint256 indexId = nextIndexId;
         address token = createIndexToken(config);
+        // The protocol enforces one managment token standard to ensure clear managment delegation
+        // Custom manamgnet responsibility strucutres (Multisigs, Treasuries, etc..) should delegate NFT ownership to a custom wrapper 
         uint256 nftId = managerNFT.mintManager(msg.sender, indexId, config.indexName);
 
         index = OpenIndex({token: token, indexId: indexId});

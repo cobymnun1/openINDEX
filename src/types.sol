@@ -2,44 +2,43 @@
 pragma solidity ^0.8.24;
 
 struct Constituent {
+    address token;
+    uint16 targetWeightBps;
+    address oracle;
     string name;
     string symbol;
-    address token;
-    address oracle;
-    uint16 targetWeightBps;
 }
 
-struct AuctionParams {
-    sellToken: sellToken;
-    buyToken: buyToken;
-    sellAmount: sellAmount;
-    maxAmount: maxAmount;
-    receiver: address(this);
-    startBlock: block.number;
-    validFor: validFor;
-    slippageBps: slippageBps;
-}
+    struct AuctionParams {
+        address sellToken;
+        address buyToken;
+        uint256 sellAmount;
+        uint256 maxAmount;
+        address reciever;
+        uint256 startBlock;
+        uint256 validFor;
+        uint256 slippageBPS;
+    }
 
 struct FundConfig {
     Constituent[] constituents;
+    address reserveToken;
+    uint16 minimumLiquidity;
     uint16 maxDeviationBps;
     uint16 reserveRatioBps;
-    uint16 oppBPS;
     uint24 fee;
     int24 tickSpacing;
-    address reserveToken;
+    address fundOracle;
+    uint16 auctionOppBPS;
+    uint16 auctionSlippageBps;
+    uint16 auctionValidFor;
     bool registered;
-    uint16 minimumLiquidity;
-    address indexOracle;
     address routeProvider;
     string indexName;
     string indexSymbol;
-    
-
-    AuctionParams _auctionParams;
 }
 
-struct indexBook {
+struct fundBook {
     address[] tokens;
     uint256[] balances;
     uint256[] prices;
@@ -61,4 +60,16 @@ struct openIndex {
 struct ReserveBand {
     uint256 bandMin;
     uint256 bandMax;
+}
+
+enum quoterRoute {
+    UNSET,
+    CHAINLINK,
+    QUOTER
+}
+
+struct TokenPricing {
+    quoterRoute route;
+    address source;
+
 }

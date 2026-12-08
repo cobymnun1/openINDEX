@@ -7,42 +7,51 @@ import {IPoolManager, SwapParams, ModifyLiquidityParams} from "v4-core/src/inter
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {BalanceDelta} from "v4-core/src/types/BalanceDelta.sol";
-import {BeforeSwapDelta, BeforeSwapDeltaLibrary} from "v4-core/src/types/BeforeSwapDelta.sol";
-import {IERC721} from "../../interfaces/IERC721.sol";
+import {BeforeSwapDelta, toBeforeSwapDelta} from "v4-core/src/types/BeforeSwapDelta.sol";
+import {Currency} from "v4-core/src/types/Currency.sol";
 import {IERC20} from "../../interfaces/IERC20.sol";
-import {AggregatorV3Interface as IReserveOracle} from "@chainlink/contracts/src/v0.8/shared/interfaces/AggregatorV3Interface.sol";
-import {FundConfig} from "./types.sol";
-import {ReserveBand} from "./types.sol";
-import {OpenIndexLib} from "./openIndexLib.sol";
-import {IIndexPricing, IIndexToken} from "./interfaces.sol";
+import {ReserveBand, fundBook} from "./types.sol";
+import {IIndexToken} from "./interfaces.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+import {IIndexVault} from "./vault/indexVault.sol";
 
 
 contract openIndexHook is BaseHook {
     using PoolIdLibrary for PoolKey;
 
-    error NAVTOOLOW();
-    error BELOWMAXDEFICIT();
-    error NoSupply();
-    error onlyFactory();
+    error notFactory();
     error InvalidInput();
-    error exactOutputUnsupported
-
-    mapping(PoolId => FundConfig) public fundConfigs;
-    mapping(PoolId => uint256) public nftIds;
-
+    error exactOutputUnsupported();
+    error alreadyRegistered();
+    
+    mapping(PoolId => address) public fundVaults;
+    
     constructor(
         IPoolManager _poolManager, 
-        Factory calldata _factory, 
-        uint256 calldata _protocolFee,
-        address calldata _protocolFeeAddress,
-        address calldata _managementNFT, 
+        address _factory, 
+        uint256 _protocolFee,
+        address _protocolFeeAddress
         ) BaseHook(_poolManager) {
-            address public factory = _factory;
-            ManagementNFTAddress = _managementNFT;
-            protocolFee = _protocolFee
-            protocolFeeAddress = _protocolFeeAddress
+            factory = _factory;
+            protocolFee = _protocolFee;
+            protocolFeeAddress = _protocolFeeAddress;
         }
+    
+    address public factory;
+    address public protocolFeeAddress;
+    uint256 public protocolFee;
+    
+
+    modifier onlyFactory() {
+        if (msg.sender != factory) revert notFactory();
+        _;
+    }
+
+    function registerFund(PoolKey calldata key, address fundVault) public onlyFactory {
+        PoolId id = key.toId();
+        if (fundVaults[id] != address(0)) revert alreadyRegistered();
+        fundVaults[id] = fundVault;        
+    }
 
     function getHookPermissions() public pure override returns (Hooks.Permissions memory) {
         return Hooks.Permissions({
@@ -82,51 +91,92 @@ contract openIndexHook is BaseHook {
         SwapParams calldata params,
         bytes calldata
         ) internal override returns (bytes4, BeforeSwapDelta, uint24) {
-            
             PoolId poolId = key.toId();
 
-            if (params.amountSpecified >= 0) exactOutputUnsupported();
+            if (params.amountSpecified >= 0) revert exactOutputUnsupported();
 
-            Currency reserve = Currency.wrap(fundConfigs[poolId].reserveToken);
-            Currency index = Currency.wrap(fundConfigs[poolId].tokenAddress);
+            Currency reserve = Currency.wrap(IIndexVault(fundVaults[poolId])._reserveToken());
+            Currency index = key.currency0 == reserve ? key.currency1 : key.currency0;
             Currency input = params.zeroForOne ? key.currency0 : key.currency1;
             uint256 amountIn = uint256(-params.amountSpecified);
             uint256 protocolfeeAmount = protocolFee * amountIn / 10_000;
             uint256 tokensOut;
+            uint256 AUM;
+            fundBook memory book;
 
             if (input == reserve) {
                 
-                tokensOut = _buyQuoter(key.toId(), (amountIn - protocolfeeAmount));
-                
-                if (IIndexToken(Currency.unwrap(index)).totalSupply() == 0) {
-                    IIndexToken(Currency.unwrap(index)).mint(address(0), fundConfigs[poolId].minimumLiquidity);
+                uint256 postFeeAmt = amountIn - protocolFeeAmount;
+
+                (tokensOut, AUM, book) = IIndexVault(fundVaults[poolId])._buyQuoter(postFeeAmt);
+                poolManager.take(reserve, fundVaults[poolId], postFeeAmt);
+                poolManager.take(reserve, protocolFeeAddress, protocolfeeAmount);
+                poolManager.sync(index);
+                IIndexVault(fundVaults[poolId])._buy(tokensOut);
+                poolManager.settle();
+
+                AUM += postFeeAmt * book.reservePrice;
+
+                assembly {
+                    tstore(0, AUM)
+
+                    let tokens := mload(book)
+                    let balances := mload(add(book, 0x20))
+                    let prices := mload(add(book, 0x40))
+                    let n := mload(tokens)
+
+                    tstore(1, mload(add(book, 0x60))) 
+                    tstore(2, mload(add(book, 0x80))) 
+                    tstore(3, mload(add(book, 0xa0))) 
+                    tstore(4, n)
+
+                    for { let i := 0 } lt(i, n) { i := add(i, 1) } {
+                        let word := mul(add(i, 1), 0x20)
+                        tstore(add(5, i), mload(add(tokens, word)))
+                        tstore(add(add(5, n), i), mload(add(balances, word)))
+                        tstore(add(add(add(5, n), n), i), mload(add(prices, word)))
+                    }
                 }
 
-                poolManager.take(reserve, address(this), amountIn - protocolfeeAmount);                
-                poolManager.take(reserve, address(protocolFeeAddress), protocolfeeAmount);
-
-                poolManager.sync(index);
-                IIndexToken(Currency.unwrap(index)).mint(address(poolManager), tokensOut);
-                poolManager.settle();
-
             } else if (input == index) {
-
-                tokensOut = _sellQuoter(key.toId(), amountIn - protocolfeeAmount);
+                uint256 postFeeAmt = amountIn - protocolFeeAmount;
                 
-                poolManager.take(index, address(this), amountIn - protocolfeeAmount);                
+                (tokensOut, AUM, book) = IIndexVault(fundVaults[poolId])._sellQuoter(postFeeAmt);
+                
+                poolManager.take(index, fundVaults[poolId], postFeeAmt);                
                 poolManager.take(index, address(protocolFeeAddress), protocolfeeAmount);
-                
-                IIndexToken(Currency.unwrap(index)).burn(amountIn - protocolfeeAmount);
-                
                 poolManager.sync(reserve);
-                
-                IERC20(Currency.unwrap(reserve)).transfer(address(poolManager), tokensOut);
-                
+                IIndexVault(fundVaults[poolId])._sell(postFeeAmt, tokensOut);
                 poolManager.settle();
+
+                uint256 supply = IIndexToken(Currency.unwrap(index)).totalSupply() + postFeeAmt;
+
+                AUM -= Math.mulDiv(postFeeAmt, AUM, supply);
+
+                assembly {
+                    tstore(0, AUM)
+
+                    let tokens := mload(book)
+                    let balances := mload(add(book, 0x20))
+                    let prices := mload(add(book, 0x40))
+                    let n := mload(tokens)
+
+                    tstore(1, mload(add(book, 0x60))) 
+                    tstore(2, mload(add(book, 0x80))) 
+                    tstore(3, mload(add(book, 0xa0))) 
+                    tstore(4, n)
+
+                    for { let i := 0 } lt(i, n) { i := add(i, 1) } {
+                        let word := mul(add(i, 1), 0x20)
+                        tstore(add(5, i), mload(add(tokens, word)))
+                        tstore(add(add(5, n), i), mload(add(balances, word)))
+                        tstore(add(add(add(5, n), n), i), mload(add(prices, word)))
+                    }
+                }
 
             } else {
                 revert InvalidInput();
-            }
+      ok now, so the band check has to be IERC20(book.reserve).balanceOf(vault).      }
 
             BeforeSwapDelta delta = toBeforeSwapDelta(
                 int128(int256(amountIn)),
@@ -142,165 +192,47 @@ contract openIndexHook is BaseHook {
         returns (bytes4, int128)
     {
         PoolId poolId = key.toId();
-        (ReserveBand memory band, uint256 targetReserve) = quoteBand(poolId);
-        uint256 reserveBalance = _reserveBalance(poolId);
+        address vault = fundVaults[poolId];
 
-        if (reserveBalance > band.bandMax) {
-            _burp(poolId, reserveBalance - targetReserve);
-        } else if (reserveBalance < band.bandMin) {
-            _replenish(poolId, targetReserve - reserveBalance);
+        uint256 AUM;
+        fundBook memory book;
+    
+        assembly {
+            AUM := tload(0)
+            let n := tload(4)
+        
+            let tokens := mload(0x40)
+            mstore(tokens, n)
+            let balances := add(tokens, mul(add(n, 1), 0x20))
+            mstore(balances, n)
+            let prices := add(balances, mul(add(n, 1), 0x20))
+            mstore(prices, n)
+            mstore(0x40, add(prices, mul(add(n, 1), 0x20)))
+        
+            for { let i := 0 } lt(i, n) { i := add(i, 1) } {
+                let word := mul(add(i, 1), 0x20)
+                mstore(add(tokens, word), tload(add(5, i)))
+                mstore(add(balances, word), tload(add(add(5, n), i)))
+                mstore(add(prices, word), tload(add(add(add(5, n), n), i)))
+            }
+            
+            mstore(book, tokens)
+            mstore(add(book, 0x20), balances)
+            mstore(add(book, 0x40), prices)
+            mstore(add(book, 0x60), tload(1))
+            mstore(add(book, 0x80), tload(2))
+            mstore(add(book, 0xa0), tload(3))
+        }
+
+        (ReserveBand memory band, uint256 targetReserve) = IIndexVault(vault).quoteBand(AUM, book.reservePrice);
+        
+        uint256 currentReserve = IERC20(book.reserve).balanceOf(vault);
+        if (currentReserve > band.bandMax) {
+            IIndexVault(vault)._burp(currentReserve - targetReserve, AUM, book);
+        } else if (currentReserve < band.bandMin) {
+            IIndexVault(vault)._replenish(targetReserve - currentReserve, AUM, book);
         }
 
         return (BaseHook.afterSwap.selector, 0);
-    }
-
-// OpenIndexFunctions
-    
-    function loadConfig(
-        FundConfig calldata config, 
-        PoolKey calldata key, 
-        uint256 nftId
-    ) external returns(bytes32 configHash) {
-        
-        if (msg.sender != factory) revert onlyFactory();
-        
-        poolId = key.toId();
-        fundConfigs[poolId] = config;
-        configHash = keccak256(abi.encode(fundConfigs[poolId]));
-        nftIds[poolId] = nftId;
-    }
-
-    function updateConfig(FundConfig calldata config) external {
-        require(IERC721(ManagementNFTAddress).ownerof(nftIds[poolId]) == msg.sender, "NotOwner");
-
-        OpenIndexLib.checkConfig(config);
-        fundConfigs[poolId] = config;
-    }
-    
-    function _reserveBalance(PoolId poolId) public view returns (uint256 balance) {
-        return IERC20(fundConfigs[poolId].reserveToken).balanceOf(address(this));
-    }
-
-    function fillBook(PoolId calldata poolId) public view returns(indexBook memory book) {
-        
-        book.tokens = getBook(poolId);
-        uint256 _length = book.tokens.length;
-        book.balances = new uint256[](_length);
-        book.reserve = fundConfigs[poolId].reserveToken;
-
-        for (uint256 i = 0; i < _length; ++i) {
-            book.balances[i] = IERC20(book.tokens[i]).balanceOf(address(this));
-        }
-        
-        (book.prices, book.reservePrice) = IIndexOracle(fundConfigs[poolId].indexOracle)._priceBook(book.tokens, book.reserve);
-        book.reserveBalance = _reserveBalance(poolId);
-    }
-
-    function getBook(PoolId calldata poolId) public view returns(address[] memory tokens) {
-        uint256 bookLength = fundConfigs[poolId].constituents.length;
-        tokens = new address[](bookLength);
-        for (uint256 i = 0; i < bookLength; ++i) {
-            tokens[i] = fundConfigs[poolId].constituents[i].token;
-        }
-    }
-
-    function quoteBand(PoolId poolId) internal view returns (ReserveBand memory band, uint256 targetReserve) {
-        (uint256 AUM, uint256 reservePrice) = IIndexOracle(fundConfigs[poolId].indexOracle)._getAUM(poolId);        
-        targetReserve = Math.mulDiv(fundConfigs[poolId].reserveRatioBps, AUM, 10_000) / reservePrice;
-        uint256 bandWidthDirectional = fundConfigs[poolId].maxDeviationBps * targetReserve / 10_000;
-
-        uint256 bandMax = targetReserve + bandWidthDirectional;
-        uint256 bandMin = targetReserve - bandWidthDirectional;
-
-        band = ReserveBand({
-            bandMin: bandMin,
-            bandMax: bandMax
-        });
-    }
-
-
-    function calculateSwapAmounts(
-        PoolId poolId, 
-        int256 flowAmount
-        ) internal view returns (int256[] memory swapAmounts)
-    {
-        indexBook memory book = fillBook(poolId);
-        (uint256 AUM, ) = IIndexOracle(fundConfigs[poolId].indexOracle)._getAUM(poolId);
-
-        int256 flowValue = flowAmount * int256(book.reservePrice);
-        if (int256(AUM) + flowValue <= 0) revert AUMTOOLOW();
-
-        uint256 newAUM = uint256(int256(AUM) + flowValue);
-        swapAmounts = new int256[](book.tokens.length);
-
-        for (uint256 i; i < book.tokens.length; ++i) {
-            uint256 targetValue = newAUM * fundConfigs[poolId].constituents[i].targetWeightBps / 10_000;
-            uint256 targetBalance = targetValue / book.prices[i];
-            swapAmounts[i] = int256(targetBalance) - int256(book.balances[i]); 
-        }        
-    }
-
-    function _quoteHelper(PoolId poolId) internal view returns (uint256 supply, uint256 AUM, uint256 reservePrice) {
-        (AUM, reservePrice) = IIndexOracle(fundConfigs[poolId].indexOracle)._getAUM(poolId);
-        supply = IIndexToken(indexToken).totalSupply();
-    }
-
-// Provides number of tokens to mint for specific amount of reserve currency provided.
-// If else exists for seeding on first buy.
-
-    function _buyQuoter(PoolId poolId, uint256 amountIn) internal returns (uint256 _tokensOut) {
-        (supply, AUM, reservePrice) = _quoteHelper(poolId);
-        if (supply == 0 ) _tokensOut = Math.mulDiv(amountIn, reservePrice, 1e18);
-        else _tokensOut = Math.mulDiv(amountIn * reservePrice, supply, AUM);
-        require(_tokensOut > 0, "ZERO_SHARES");
-    } 
-
-    function _sellQuoter(PoolId poolId, uint256 amountIn) internal returns (uint256 _tokensOut) {
-        (supply, AUM, reservePrice) = _quoteHelper(poolId);
-        _tokensOut = Math.mulDiv(amountIn, AUM, supply) / reservePrice;
-        require( _tokensOut <= reserveBalance, "impactTooHigh");
-    }
-
-    function _burp(PoolId poolId, uint256 amount) {
-
-        AuctionParams Aparams = config._auctionParams
-
-        fundConfigs[poolId] = config;
-        Aparams.startBlock = block.number;
-        Aparams.sellToken = config.reserveToken;
-        
-        int256[] memory swapAmounts = calculateSwapAmounts(poolId, amount);
-
-        for (uint256 i; i < config.constituents.length; ++i) {
-            address _buyToken = config.constituents[i].address;
-            Aparams.buyToken = _buyToken; 
-            if (swapAmounts[i] <= 0) continue;
-            Aparams.maxAmount = ((1 + aparams.oppBps) * swapAmounts[i]) / 10_000;
-            
-            address escrow = auctioneer.predictEscrow(Aparams);
-            IERC20(_buyToken).approve(escrow, _maxAmount);
-            auctioneer.placeOrder(Aparams);
-        }
-    }
-
-    function _replenish(PoolId poolId, uint256 amount) {
-        
-        AuctionParams Aparams = config._auctionParams
-
-        fundConfigs[poolId] = config;
-        Aparams.startBlock = block.number;
-        Aparams.buyToken = config.reserveToken;        
-        
-        int256[] memory swapAmounts = calculateSwapAmounts(poolId, int256(-amount));
-
-        for (uint256 i; i < config.constituents.length; ++i) {
-            
-            Aparams.sellToken = config.constituents[i].address;
-            if (swapAmounts[i] >= 0) continue;
-                Aparams.maxAmount = ((1 + aparams.oppBps) * swapAmounts[i]) / 10_000;
-                address escrow = auctioneer.predictEscrow(Aparams);
-                IERC20(_buyToken).approve(escrow, _maxAmount);
-                auctioneer.placeOrder(Aparams);
-            }
     }
 }

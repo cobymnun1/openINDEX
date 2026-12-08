@@ -1,0 +1,246 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.26;
+
+import {AuctionParams} from "../types.sol";
+
+interface IDutchCoWAuctioneer {
+    function predictEscrow(AuctionParams calldata params) external view returns (address escrow);
+    function placeOrder(AuctionParams calldata params) external returns (bytes32 orderId);
+}
+
+interface IIndexVault {
+    function _buyQuoter(uint256 amountIn) external returns (uint256 tokensOut, uint256 AUM, fundBook memory book);
+    function _sellQuoter(uint256 amountIn) external returns (uint256 tokensOut, uint256 AUM, fundBook memory book);
+    function _burp(uint256 amount, uint256 AUM, fundBook memory book) external;
+    function _replenish(uint256 amount, uint256 AUM, fundBook memory book) external;
+    function _reserveToken() external view returns(address);
+    function _minimumLiquidity() external view returns (uint256);
+    function _buy(uint256 tokensOut) external;
+    function _sell(uint256 tokensIn, uint256 reserveOut) external;
+}
+
+contract indexVault is reentrancyGaurd {
+
+    address public immutable hook;
+    address public immutable poolManager;
+    address public immutable factory;
+    IERC721 public immutable mangmentNFT;
+    uinty mints tokensOut to poolManager. The supply 0 b256 public immutable fundID;
+    IB20 public immutable fundToken;
+    IDutchCoWAuctioneer public immutable auctioneer;
+    FundConfig  fundConfig;
+
+    error NotManager();
+    error NotFactory();
+    error NotHook(); 
+
+    modifier onlyManager() {
+        if (managementNft.ownerOf(fundID) != msg.sender) revert NotIndexOwner();
+        _;
+    }
+    
+    modifier onlyFactory() {
+        if (msg.sender != factory) revert NotFactory();
+        _;
+    }
+
+    modifier onlyHook() {
+        if (msg.sender != hook) revert NotFactory();
+        _;
+    }
+
+    constructor(
+        address _hook,
+        address _poolManager,
+        address _factory, 
+        IERC721 _managmentNFT, 
+        uint256 FID, 
+        FundConfig _fundConfig,
+        IB20 _fundToken,
+        IDutchCoWAuctioneer _auctioneer) {
+            hook = _hook;
+            poolManager = _poolManager;
+            factory = _factory;
+            managmentNFT = _managementNft;
+            nftID = FID;
+            fundConfig = _fundConfig;
+            fundToken = _fundToken;
+            auctioneer = _auctioneer;
+        }
+
+    function updateConfig(FundConfig calldata config) external onlyManger {
+        fundConfig = config; 
+    }
+    
+    function _reserveToken() external view onlyHook returns (address) {
+        return fundConfig.reserveToken;
+    }
+
+    function _minimumLiquidity() external view returns (uint256 minimum) {
+        minimum = fundConfig.minimumLiquidity; 
+    }
+
+    //gets complete book and calculates Assets Under Managment value 
+
+    function _getAUM() public view returns (uint256 AUM, fundBook book) {
+        book = fillBook();
+        uint256 constituentTotalValue;
+
+        for (uint256 i; i < book.tokens.length; ++i) {
+            constituentTotalValue += book.balances[i] * book.prices[i];
+        }
+
+        uint256 reserveValue = book.reserveBalance * book.reservePrice;
+        AUM = constituentTotalValue + reserveValue;
+    }
+
+    function _reserveBalance() internal view returns (uint256 balance) {
+        return IERC20(fundConfig.reserveToken).balanceOf(address(this));
+    }
+
+    //Fills balances array internally and prices array via oracle to produce complete fund book
+
+    function fillBook() internal view returns(fundBook memory book) {
+        (book.tokens,) = getBook();
+        uint256 _length = book.tokens.length;
+        book.balances = new uint256[](_length);
+        book.reserve = fundConfig.reserveToken;
+
+        for (uint256 i = 0; i < _length; ++i) {
+            book.balances[i] = IERC20(book.tokens[i]).balanceOf(address(this));
+        }
+        
+        (book.prices, book.reservePrice) = IfundOracle(fundConfig.fundOracle)._priceBook(book.tokens, book.reserve);
+        book.reserveBalance = _reserveBalance();
+    }
+
+    //Fills 'tokens' address array to seed fund book
+
+    function getBook() public view returns(address[] memory tokens, address reserve) {
+        uint256 bookLength = fundConfig.constituents.length;
+        tokens = new address[](bookLength);
+        for (uint256 i = 0; i < bookLength; ++i) {
+            tokens[i] = fundConfig.constituents[i].token;
+        }
+        reserve = fundConfig.reserveToken;
+    }
+
+    function quoteBand(uint256 AUM, uint256 reservePrice) public view onlyHook returns (ReserveBand memory band, uint256 targetReserve) {   
+        targetReserve = Math.mulDiv(fundConfig.reserveRatioBps, AUM, 10_000) / reservePrice;
+        uint256 bandWidthDirectional = fundConfig.maxDeviationBps * targetReserve / 10_000;
+
+        uint256 bandMax = targetReserve + bandWidthDirectional;
+        uint256 bandMin = targetReserve - bandWidthDirectional;
+
+        band = ReserveBand({
+            bandMin: bandMin,
+            bandMax: bandMax
+        });   
+    }
+
+    function calculateSwapAmounts(int256 flowAmount, uint256 AUM, fundBook book) interal view returns (int256[] memory swapAmounts)
+    {
+        int256 flowValue = flowAmount * int256(book.reservePrice);
+        if (int256(AUM) + flowValue <= 0) revert AUMTOOLOW();
+
+        uint256 newAUM = uint256(int256(AUM) + flowValue);
+        swapAmounts = new int256[](book.tokens.length);
+
+        for (uint256 i; i < book.tokens.length; ++i) {
+            uint256 targetValue = Math.mulDiv(newAUM, fundConfig.constituents[i].targetWeightBps, 10_000);
+            uint256 targetBalance = targetValue / book.prices[i];
+            swapAmounts[i] = int256(targetBalance) - int256(book.balances[i]); 
+        }
+
+    // Provides number of tokens to mint for specific amount of reserve currency provided.
+    // If else exists for seeding on first buy.
+
+    function _buyQuoter(uint256 amountIn) external onlyHook returns (uint256 _tokensOut, uint256 AUM, fundBook memory book) {
+        (AUM, book) = _getAUM();
+        uint256 supply = IB20(fundToken).totalSupply();
+        if (supply == 0 ) _tokensOut = Math.mulDiv(amountIn, book.reservePrice, 1e18);
+        else _tokensOut = Math.mulDiv(amountIn * book.reservePrice, supply, AUM);
+        require(_tokensOut > 0, "ZERO_SHARES");
+    } 
+
+    function _buy(uint256 tokensOut) external onlyHook {
+        if (fundToken.totalSupply() == 0) fundToken.mint(address(1), fundConfig.minimumLiquidity);
+        fundToken.mint(poolManager, tokensOut);
+    }
+
+    function _sellQuoter(uint256 amountIn) public onlyHook returns (uint256 _tokensOut, uint256 AUM, fundBook memory book) {
+        (AUM, book) = _getAUM();
+        uint256 supply = IB20(fundToken).totalSupply();
+        _tokensOut = Math.mulDiv(amountIn, AUM, supply) / book.reservePrice;
+        require(_tokensOut <= book.reserveBalance, "impactTooHigh");
+    }
+
+    function _sell(uint256 tokensIn, uint256 reserveOut) external onlyHook {
+        require(IB20(fundToken).balanceOf(address(this)) >= tokensIn, "sellNotRecieved");
+        fundToken.burn(tokensIn);
+        IERC20(fundConfig.reserveToken).transfer(poolManager, reserveOut);
+    }
+
+    // Burp is called during a rebalance event in which reserves have exceeded target band
+    // This executes via DutchCows, which places orders as Dutch auctions on CoW protocol via composable CoW
+    // visit dutchcows.fyi for more info
+
+    function _burp(uint256 amount, uint256 AUM, fundBook book) public onlyHook {
+        int256[] memory swapAmounts = calculateSwapAmounts(int256(amount), AUM, book);
+
+        uint256 overPriceBps = fundConfig.auctionOppBPS;
+        AuctionParams memory _params = AuctionParams({
+            sellToken: fundConfig.reserveToken,
+            buyToken: address(0),
+            sellAmount: 0,
+            maxAmount: 0,
+            reciever: address(this),
+            startBlock: block.number,
+            validFor: fundConfig.auctionValidFor,
+            slippageBPS: fundConfig.auctionSlippageBps
+        });
+
+        for (uint256 i; i < book.tokens.length; ++i) {
+            if (swapAmounts[i] <= 0) continue;
+
+            uint256 buy = uint256(swapAmounts[i]);
+            _params.buyToken = book.tokens[i];
+            _params.sellAmount = Math.mulDiv(buy, book.prices[i], book.reservePrice);
+            _params.maxAmount = Math.mulDiv(buy, 10_000 + overPriceBps, 10_000);
+
+            address escrow = auctioneer.predictEscrow(_params);
+            IERC20(_params.sellToken).approve(escrow, _params.sellAmount);
+            auctioneer.placeOrder(_params);
+        }
+    }
+
+    function _replenish(uint256 amount, uint256 AUM, fundBook memory book) public onlyHook {
+        int256[] memory swapAmounts = calculateSwapAmounts(int256(-amount), AUM, book);
+
+        uint256 overPriceBps = fundConfig.auctionOppBPS;
+        AuctionParams memory _params = AuctionParams({
+            sellToken: address(0),
+            buyToken: fundConfig.reserveToken,
+            sellAmount: 0,
+            maxAmount: 0,
+            reciever: address(this),
+            startBlock: block.number,
+            validFor: fundConfig.auctionValidFor,
+            slippageBPS: fundConfig.auctionSlippageBps
+        });
+
+        for (uint256 i; i < book.tokens.length; ++i) {
+            if (swapAmounts[i] >= 0) continue;
+
+            uint256 sell = uint256(-swapAmounts[i]);
+            _params.sellToken = book.tokens[i];
+            _params.sellAmount = sell;
+            uint256 fairReserve = Math.mulDiv(sell, book.prices[i], book.reservePrice);
+            _params.maxAmount = Math.mulDiv(fairReserve, 10_000 + overPriceBps, 10_000);
+
+            address escrow = auctioneer.predictEscrow(_params);
+            IERC20(_params.sellToken).approve(escrow, _params.sellAmount);
+            auctioneer.placeOrder(_params);
+        }
+    }
+}

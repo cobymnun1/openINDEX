@@ -1,83 +1,107 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.26;
 
-import {Constituent} from "./types.sol";
+import {AggregatorV3Interface as IChainlinkFeed} from "@chainlink/contracts/src/v0.8/shared/interfaces/AggregatorV3Interface.sol";
+import {PoolId} from "v4-core/src/types/PoolId.sol";
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {IERC721} from "@openzeppelin/contracts/token/ERC721/IERC721.sol";
+import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
 
-interface IndexOracle {
-    function _getAUM
-    function _getPriceConstituent
-    funciton _getPriceReserve
+interface IIndexOracle {
+    function _getAUM(PoolId poolId) external view returns (uint256 AUM, uint256 reservePrice);
+
+    function _priceBook(address[] calldata tokens, address reserve)
+        external
+        view
+        returns (uint256[] memory prices, uint256 reservePrice);
 }
 
+interface IIndexHook {
+    function getBook(PoolId calldata poolId) external view returns (address[] memory tokens, address reserve);
+}
 
-contract IndexOracle is 
+contract IndexOracle {
 
-    struct Token {
-        address tokenAddress;
-        string pricingFunction;
-        bool active;    
+    IIndexHook public immutable hook;
+    IERC721 public immutable managementNft;
+    uint256 public immutable nftId;
+
+    error NotIndexOwner();
+    error TokenAlreadyRegistered();
+    error BadRoute();
+
+    modifier onlyManager() {
+        if (managementNft.ownerOf(nftId) != msg.sender) revert NotIndexOwner();
+        _;
+    }
+
+    constructor(address hook_, IERC721 managementNft_, uint256 IID) {
+        hook = IIndexHook(hook_);
+        managementNft = managementNft_;
+        nftId = IID;
+    }
+
+    enum Route {
+        CHAINLINK,
+    }
+
+    struct RouteProperties {
+        uint256 minUpdatedAt;
+        uint8 tokenDecimals;
+    }
+
+    struct TokenPricing {
+        Route route;
+        address source;
+        RouteProperties properties;
+    }
+
+    mapping(address token => TokenPricing) public tokensPriced;
+
+    function _trackToken(address token, Route route, address source, RouteProperties calldata properties) external onlyManager {
+        require(tokensPriced[token].source == address(0), "Already registered");
+        require(source != address(0), "bad route");
+        tokensPriced[token] = TokenPricing({
+            route: route, 
+            source: source, 
+            properties: RouteProperties({
+                minUpdatedAt : properties.minUpdatedAt,
+                tokenDecimals: IERC20Metadata(token).decimals()
+                })
+        });
+    }
+
+    function _untrackToken(address token) external onlyManager {
+        require(tokensPriced[token].source != address(0), "not registered");
+        delete tokensPriced[token];
+    }
+
+    function _priceBook(address[] calldata tokens, address reserve) public view returns (uint256[] memory prices, uint256 reservePrice) {
+        prices = new uint256[](tokens.length);
+
+        for(uint256 i = 0; i < tokens.length; ++i) {
+            prices[i] = _getPriceToken(tokens[i]);
+        }
+        reservePrice = _getPriceReserve(reserve);
+    }
+
+    function _getPriceToken(address token) internal view returns(uint256 price) {
+        require(tokensPriced[token].source != address(0), "not registered");
+        price = adapterChainlink(
+            tokensPriced[token].source, 
+            tokensPriced[token].properties.minUpdatedAt, 
+            tokensPriced[token].properties.tokenDecimals
+        );
+    } 
+
+    function _getPriceReserve(address reserve) external view returns (uint256 reservePrice) {
+        reservePrice = _getPriceToken(reserve);
     }
     
-    Token[] public trackedTokens;     
-
-    constructor(
-        address hook,
-        address managementNFT
-    )
-//register an asset for pricing 
-function _trackToken(Constituent calldata token) external {
-    (address tokenAddress, address tokenOracle) = token.token, token.oracle;
-}
-
-//remove an asset from pricing
-function removeConstituent 
-
-
-
-
-
-// get total assets under managment value in x currency - i.e. constiuent[i] * balance[i] + reserveBalance * reservePrice
-function _getAUM(PoolId poolId) public view returns (uint256 AUM, unit256 reservePrice) {
-    (address[] memory tokens, address reserve) = hook.getBook(poolId);
-    uint256 constituentTotalValue;
-    
-    for (uint256 i; i < tokens.length; ++i) {
-        constituentTotalValue += _getPriceConstituent(tokens[i]) * IERC20(tokens[i]).balanceOf(address(hook));
+    function adapterChainlink(address dataFeed, uint256 minUpdatedAt, uint8 tokenDecimals) internal view returns (uint256 price) {
+        (, int256 answer, , uint256 updatedAt, ) = IChainlinkFeed(dataFeed).latestRoundData();
+        require(answer > 0 && block.timestamp - updatedAt <= minUpdatedAt, "Bad Quote");
+        price = uint256(answer) * 10 ** (36 - uint256(IChainlinkFeed(dataFeed).decimals())) / 10 ** uint256(tokenDecimals);
     }
-
-    reservePrice = _getPriceReserve(book.reserve);
-    AUM = constituentTotalValue + IERC20(reserve).balanceOf(address(hook)) * reservePrice;
 }
-
-
-function _priceBook(address[] tokens, address reserve) public view returns (uint256[] prices, uint256 reservePrice) {
-    uint256[] prices = new uint256[](tokens.length);
-
-    for(uint256 i = 0; i < tokens.length; ++i) {
-        prices[i] = _getPriceConstituent(tokens[i]);
-    }
-    reservePrice = _getPriceReserve(reserve);
-}
-
-// price per token in currency x for a given constiuent
-function _getPriceConstituent external view
-
-
-
-// price per token in currency x for reserve token
-function _getPriceReserve(address reserve) external view returns (uint256 reservePrice) {
-
-}
-
-    // Per token pricing functions //
-
-    // fetch price from a chainlink oracle 
-    function adapterChainlink(address calldata) internal view returns (int256) {
-        (, int256 answer, , , ) = dataFeed.latestRoundData(); 
-        return answer;
-    }
-
-// fetch price from an arbitrary quoter 
-function adapterQuoter internal 
-
 

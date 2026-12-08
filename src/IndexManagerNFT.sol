@@ -16,7 +16,7 @@ contract IndexManagerNFT is ERC721 {
         _;
     }
 
-    constructor(address factory_) ERC721("OpenIndex Management", "OIM") {
+    constructor(address factory_) ERC721("Index Management Token", "IMT") {
         factory = factory_;
     }
 

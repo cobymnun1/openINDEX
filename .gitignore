@@ -18,3 +18,22 @@ docs/
 .env
 .env.*
 !.env.example
+
+# Local fork runtime
+local-fork/anvil.log
+local-fork/anvil.pid
+local-fork/addresses.env
+local-fork/cow/*.pid
+local-fork/cow/*.log
+local-fork/cow/orders.jsonl
+local-fork/cow/config.json
+local-fork/cow/watchtower-database/
+local-fork/cow/cow-addresses.env
+local-fork/oracles/out/
+local-fork/oracles/cache/
+local-fork/oracles/broadcast/
+local-fork/oracles/node_modules/
+local-fork/oracles/oracles.pid
+local-fork/oracles/oracles.log
+local-fork/oracles/oracles-state.json
+local-fork/oracles/deployed.json
