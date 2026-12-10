@@ -2,7 +2,7 @@
 pragma solidity ^0.8.26;
 
 import {AggregatorV3Interface as IChainlinkFeed} from "@chainlink/contracts/src/v0.8/shared/interfaces/AggregatorV3Interface.sol";
-import {PoolId} from "v4-core/src/types/PoolId.sol";
+import {PoolId} from "v4-core/types/PoolId.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC721} from "@openzeppelin/contracts/token/ERC721/IERC721.sol";
 import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
@@ -17,7 +17,7 @@ interface IIndexOracle {
 }
 
 interface IIndexHook {
-    function getBook(PoolId calldata poolId) external view returns (address[] memory tokens, address reserve);
+    function getBook(PoolId poolId) external view returns (address[] memory tokens, address reserve);
 }
 
 contract IndexOracle {
@@ -25,13 +25,14 @@ contract IndexOracle {
     IIndexHook public immutable hook;
     IERC721 public immutable managementNft;
     uint256 public immutable nftId;
+    address public immutable deployer;
 
     error NotIndexOwner();
     error TokenAlreadyRegistered();
     error BadRoute();
 
     modifier onlyManager() {
-        if (managementNft.ownerOf(nftId) != msg.sender) revert NotIndexOwner();
+        if (msg.sender != deployer && managementNft.ownerOf(nftId) != msg.sender) revert NotIndexOwner();
         _;
     }
 
@@ -39,10 +40,11 @@ contract IndexOracle {
         hook = IIndexHook(hook_);
         managementNft = managementNft_;
         nftId = IID;
+        deployer = msg.sender;
     }
 
     enum Route {
-        CHAINLINK,
+        CHAINLINK
     }
 
     struct RouteProperties {
@@ -94,7 +96,7 @@ contract IndexOracle {
         );
     } 
 
-    function _getPriceReserve(address reserve) external view returns (uint256 reservePrice) {
+    function _getPriceReserve(address reserve) internal view returns (uint256 reservePrice) {
         reservePrice = _getPriceToken(reserve);
     }
     

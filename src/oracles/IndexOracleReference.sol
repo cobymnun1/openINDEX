@@ -2,12 +2,12 @@
 pragma solidity ^0.8.26;
 
 import {AggregatorV3Interface as IChainlinkFeed} from "@chainlink/contracts/src/v0.8/shared/interfaces/AggregatorV3Interface.sol";
-import {PoolId} from "v4-core/src/types/PoolId.sol";
+import {PoolId} from "v4-core/types/PoolId.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC721} from "@openzeppelin/contracts/token/ERC721/IERC721.sol";
 import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
 
-interface IIndexOracle {
+interface IfundOracle {
     function _getAUM(PoolId poolId) external view returns (uint256 AUM, uint256 reservePrice);
 
     function _priceBook(address[] calldata tokens, address reserve)
@@ -17,7 +17,7 @@ interface IIndexOracle {
 }
 
 interface IIndexHook {
-    function getBook(PoolId calldata poolId) external view returns (address[] memory tokens, address reserve);
+    function getBook(PoolId poolId) external view returns (address[] memory tokens, address reserve);
 }
 
 contract IndexOracle {
@@ -25,24 +25,29 @@ contract IndexOracle {
     IIndexHook public immutable hook;
     IERC721 public immutable managementNft;
     uint256 public immutable nftId;
+    address public immutable deployer;
 
     error NotIndexOwner();
     error TokenAlreadyRegistered();
     error BadRoute();
 
-    // Defines fund owner for add/remove tracked token authority 
+    // Defines fund owner for add/remove tracked token authority.
+    // deployer is checked first so feeds can be registered before the management NFT is minted.
+    // ownerOf reverts until that mint. After it, the holder is also the manager.
 
     modifier onlyManager() {
-        if (managementNft.ownerOf(nftId) != msg.sender) revert NotIndexOwner();
+        if (msg.sender != deployer && managementNft.ownerOf(nftId) != msg.sender) revert NotIndexOwner();
         _;
     }
 
-    // Constructor sets the associated index hook contract, managment NFT contract, and IID
+    // Constructor sets the associated hook contract, managment NFT contract, and the fund id.
+    // deployer is msg.sender.
 
     constructor(address hook_, IERC721 managementNft_, uint256 IID) {
         hook = IIndexHook(hook_);
         managementNft = managementNft_;
         nftId = IID;
+        deployer = msg.sender;
     }
 
 
@@ -142,9 +147,9 @@ contract IndexOracle {
         }
     } 
 
-    // Pricing function for reserve just wraps _getPriceToken, it is seperate for largely superficial reasons (hook interpretability / I just did it that way)
+    // Pricing function for reserve just wraps _getPriceToken. It stays internal so _priceBook can call it.
     
-    function _getPriceReserve(address reserve) external view returns (uint256 reservePrice) {
+    function _getPriceReserve(address reserve) internal view returns (uint256 reservePrice) {
         reservePrice = _getPriceToken(reserve);
     }
 
@@ -163,3 +168,4 @@ contract IndexOracle {
     function otherAdapter() internal view returns(uint256 price) {
         // your logic for other pricing mechanisms goes here  
     }
+}
