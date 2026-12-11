@@ -1,0 +1,172 @@
+[
+  {
+    "symbol": "NVDAc",
+    "token": "0xb20000000000000000000078ee7ce2fE4908108C",
+    "weight": 2157
+  },
+  {
+    "symbol": "GOOGLc",
+    "token": "0xb2000000000000000000002D0BA3164cc74f58B7",
+    "weight": 1816
+  },
+  {
+    "symbol": "METAc",
+    "token": "0xb2000000000000000000008bC8786B856E61707C",
+    "weight": 1018
+  },
+  {
+    "symbol": "SPCXc",
+    "token": "0xb2000000000000000000007b9fcbd005511aCBd5",
+    "weight": 755
+  },
+  {
+    "symbol": "AMZNc",
+    "token": "0xb200000000000000000000d9192b6B456483C2E8",
+    "weight": 492
+  },
+  {
+    "symbol": "TSLAc",
+    "token": "0xb2000000000000000000001e800a7f5189430cD0",
+    "weight": 364
+  },
+  {
+    "symbol": "AAPLc",
+    "token": "0xb200000000000000000000C2e324d24d7eEcd1fb",
+    "weight": 349
+  },
+  {
+    "symbol": "SNDKc",
+    "token": "0xb200000000000000000000397293Cb8cda9a10c5",
+    "weight": 312
+  },
+  {
+    "symbol": "MSTRc",
+    "token": "0xb2000000000000000000004884b426556b92883d",
+    "weight": 288
+  },
+  {
+    "symbol": "ANTc",
+    "token": "0xb20000000000000000000016e38FD364d271Ba28",
+    "weight": 256
+  },
+  {
+    "symbol": "MSFTc",
+    "token": "0xB200000000000000000000Ab99cFa739E253872B",
+    "weight": 190
+  },
+  {
+    "symbol": "MUc",
+    "token": "0xb200000000000000000000Fd2f87532B90095211",
+    "weight": 184
+  },
+  {
+    "symbol": "AMDc",
+    "token": "0xB2000000000000000000000d8Ce462E99ee7A47B",
+    "weight": 84
+  },
+  {
+    "symbol": "PLTRc",
+    "token": "0xb2000000000000000000007d16372840dF4dAbbe",
+    "weight": 77
+  },
+  {
+    "symbol": "NFLXc",
+    "token": "0xb20000000000000000000058B8c947e44011dFE6",
+    "weight": 68
+  },
+  {
+    "symbol": "TTWOc",
+    "token": "0xB200000000000000000000f720C26062Bc3067Da",
+    "weight": 63
+  },
+  {
+    "symbol": "AVGOc",
+    "token": "0xB200000000000000000000Fc737aeA6196aB5a4c",
+    "weight": 54
+  },
+  {
+    "symbol": "HOODc",
+    "token": "0xb2000000000000000000006F944897540579D3f2",
+    "weight": 53
+  },
+  {
+    "symbol": "ORCLc",
+    "token": "0xb200000000000000000000347AFbA223D7B6b63C",
+    "weight": 49
+  },
+  {
+    "symbol": "HIMSc",
+    "token": "0xB20000000000000000000043a599976181Bcf336",
+    "weight": 42
+  },
+  {
+    "symbol": "LLYc",
+    "token": "0xB200000000000000000000f1a0F91e34892E4718",
+    "weight": 37
+  },
+  {
+    "symbol": "CRCLc",
+    "token": "0xB20000000000000000000019f6E7C675b73C2e4D",
+    "weight": 34
+  },
+  {
+    "symbol": "BEc",
+    "token": "0xb20000000000000000000016f9dfe862feBA122b",
+    "weight": 32
+  },
+  {
+    "symbol": "MCDc",
+    "token": "0xb200000000000000000000d2f4cf2f7DEBB244BB",
+    "weight": 27
+  },
+  {
+    "symbol": "INTCc",
+    "token": "0xB2000000000000000000004AFF16039bA04bdFBc",
+    "weight": 26
+  },
+  {
+    "symbol": "GMEc",
+    "token": "0xb2000000000000000000007790ed6E48e06eD935",
+    "weight": 24
+  },
+  {
+    "symbol": "MRNAc",
+    "token": "0xB200000000000000000000e215e9B76ecBA02468",
+    "weight": 23
+  },
+  {
+    "symbol": "KOc",
+    "token": "0xb200000000000000000000ffef181DB6dC5ed6A3",
+    "weight": 23
+  },
+  {
+    "symbol": "BRK.Bc",
+    "token": "0xb20000000000000000000024170488e788CBbCb4",
+    "weight": 22
+  },
+  {
+    "symbol": "MRVLc",
+    "token": "0xB200000000000000000000eC3c4c7395Cc609813",
+    "weight": 21
+  },
+  {
+    "symbol": "AAOIc",
+    "token": "0xb200000000000000000000cf36D05963A3E2205c",
+    "weight": 19
+  },
+  {
+    "symbol": "CRWVc",
+    "token": "0xB200000000000000000000F111184A74720787E6",
+    "weight": 17
+  },
+  {
+    "symbol": "SKHYc",
+    "token": "0xb200000000000000000000187f7071D6E321a7d2",
+    "weight": 16
+  },
+  {
+    "symbol": "SONYc",
+    "token": "0xb200000000000000000000a26326a922FFA87f6C",
+    "weight": 8
+  }
+]
