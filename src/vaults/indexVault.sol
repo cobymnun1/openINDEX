@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.26;
 
-import {AuctionParams, FundConfig, fundBook, ReserveBand} from "../types.sol";
+import {AuctionParams, FundConfig, fundBook, ReserveBand, Auction} from "../types.sol";
 import {IB20} from "base-std/interfaces/IB20.sol";
 import {IERC721} from "@openzeppelin/contracts/token/ERC721/IERC721.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
@@ -34,17 +34,9 @@ contract indexVault is ReentrancyGuard {
     uint256 public immutable fundID;
     IB20 public immutable fundToken;
     IDutchCoWAuctioneer public immutable auctioneer;
-    FundConfig  fundConfig;
+    FundConfig fundConfig;
 
     error NotManager();
-    error NotFactory();
-    error NotHook(); 
-
-    modifier onlyManager() {
-        if (managementNft.ownerOf(fundID) != msg.sender) revert NotManager();
-        _;
-    }
-    
     modifier onlyFactory() {
         if (msg.sender != factory) revert NotFactory();
         _;
@@ -86,17 +78,28 @@ contract indexVault is ReentrancyGuard {
         minimum = fundConfig.minimumLiquidity; 
     }
 
+    mapping(address token => Auction) public escrowOf;
+
     //gets complete book and calculates Assets Under Managment value 
 
-    function _getAUM() public view returns (uint256 AUM, fundBook memory book) {
+    function _getAUM() public returns (uint256 AUM, fundBook memory book) {
         book = writeBook();
         uint256 constituentTotalValue;
+        uint256 reserveValue = book.reserveBalance * book.reservePrice;
 
         for (uint256 i; i < book.tokens.length; ++i) {
-            constituentTotalValue += book.balances[i] * book.prices[i];
+            Auction memory auction = escrowOf[book.tokens[i]];
+            address held = auction.sellsReserve ? book.reserve : book.tokens[i];
+            uint256 auctionBalance = auction.escrow == address(0) ? 0 : IERC20(held).balanceOf(auction.escrow);
+        
+            if (auction.escrow != address(0) && auctionBalance == 0) delete escrowOf[book.tokens[i]];
+            else if (auction.sellsReserve) reserveValue += auction.sellAmount * book.reservePrice;
+
+            uint256 balance = book.balances[i];
+            if (!auction.sellsReserve && auctionBalance != 0) balance += auction.sellAmount;
+            constituentTotalValue += balance * book.prices[i];
         }
 
-        uint256 reserveValue = book.reserveBalance * book.reservePrice;
         AUM = constituentTotalValue + reserveValue;
     }
 
@@ -207,8 +210,8 @@ contract indexVault is ReentrancyGuard {
         });
 
         for (uint256 i; i < book.tokens.length; ++i) {
-            if (swapAmounts[i] <= 0) continue;
-
+            if (escrowOf[book.tokens[i]].sellAmount != 0 || swapAmounts[i] <= 0) continue;
+            
             uint256 buy = uint256(swapAmounts[i]);
             _params.buyToken = book.tokens[i];
             _params.sellAmount = Math.mulDiv(buy, book.prices[i], book.reservePrice);
@@ -217,6 +220,7 @@ contract indexVault is ReentrancyGuard {
             address escrow = auctioneer.predictEscrow(_params);
             IERC20(_params.sellToken).approve(escrow, _params.sellAmount);
             auctioneer.placeOrder(_params);
+            escrowOf[book.tokens[i]] = Auction(escrow, _params.sellAmount, true);
         }
     }
 
@@ -236,7 +240,7 @@ contract indexVault is ReentrancyGuard {
         });
 
         for (uint256 i; i < book.tokens.length; ++i) {
-            if (swapAmounts[i] >= 0) continue;
+            if (escrowOf[book.tokens[i]].sellAmount != 0 || swapAmounts[i] >= 0) continue;
 
             uint256 sell = uint256(-swapAmounts[i]);
             _params.sellToken = book.tokens[i];
@@ -247,6 +251,7 @@ contract indexVault is ReentrancyGuard {
             address escrow = auctioneer.predictEscrow(_params);
             IERC20(_params.sellToken).approve(escrow, _params.sellAmount);
             auctioneer.placeOrder(_params);
+            escrowOf[book.tokens[i]] = Auction(escrow, _params.sellAmount, false);
         }
     }
 }
