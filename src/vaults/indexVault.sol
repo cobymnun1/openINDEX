@@ -82,7 +82,7 @@ contract indexVault is ReentrancyGuard {
 
     //gets complete book and calculates Assets Under Managment value 
 
-    function _getAUM() public returns (uint256 AUM, fundBook memory book) {
+    function _getAUM() insternal returns (uint256 AUM, fundBook memory book) {
         book = writeBook();
         uint256 constituentTotalValue;
         uint256 reserveValue = book.reserveBalance * book.reservePrice;
