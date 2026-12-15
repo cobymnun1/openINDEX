@@ -80,7 +80,8 @@ contract fundHook is BaseHook {
         IPoolManager.ModifyLiquidityParams calldata params,
         bytes calldata hookData
     ) internal override returns (bytes4) {
-        revert();
+        if (sender != address(this)) revert();
+        return this.beforeAddLiquidity.selector;
     }
 
 //Pre and Post swap hooks
